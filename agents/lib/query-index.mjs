@@ -576,7 +576,10 @@ const COMMANDS = {
   table({ root, indexDir, table, limit }) {
     if (!table) throw new Error("table에는 --table이 필요합니다.");
     const usage = loadIndex(root, "sql_usage", indexDir);
-    const sqls = (usage.sqls || []).filter((item) => (item.tables || []).some((name) => String(name).toLowerCase() === table.toLowerCase()));
+    /* 스키마 없이 물으면(`ORD_MST`) SQL 의 `PLM.ORD_MST` 표기도 찾는다. 스키마를 붙여 물으면 그 표기만 맞춘다. */
+    const qualified = table.includes(".");
+    const sameTable = (name) => (qualified ? String(name).replace(/["`]/g, "").toLowerCase() === table.replace(/["`]/g, "").toLowerCase() : bareTable(name) === bareTable(table));
+    const sqls = (usage.sqls || []).filter((item) => (item.tables || []).some(sameTable));
     const ids = new Set(sqls.map((item) => item.id));
     const usages = (usage.usages || []).filter((item) => ids.has(item.sql_id));
     const byType = {};
