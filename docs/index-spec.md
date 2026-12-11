@@ -242,6 +242,10 @@ FROM/JOIN 절의 `ROWNUM`·`DUAL`·`SYSDATE`·`LEVEL` 같은 의사테이블은 
 
 `tables`/`columns_*` 는 best-effort 파싱. 동적 SQL은 누락 가능.
 
+SQL 을 읽는 곳: MyBatis·iBatis 매퍼, 자체 쿼리 컨테이너(`<query><id>X</id><value>SQL</value></query>`), 쿼리 서비스 XML(`.qxml` · `<query id="X"><![CDATA[ SQL ]]></query>`, `<procedure id="X">PKG.PROC</procedure>`), `@Query` 류 애노테이션, 코드 안 SQL 문자열. 사내 확장자는 `indexer-config.json` 의 `sql_container_extensions` 로 연다. 읽지 않는 확장자인데 SQL 모양이 많으면 `_meta.unread_sql_candidates`(`extension`·`files`·`sql_like`·`sampled`·`sample`)에 남는다.
+
+`usages` 는 `selectList("id")` 같은 호출과 코드의 쿼리 ID 문자열(`"ORD_010_S01"`, `"ORD_010.SELECT_LIST"`)에서 만든다. 문자열은 실제 SQL id 와 같을 때만 사용처가 된다. 같은 id 를 여러 파일이 선언하면 첫 선언은 id 그대로, 나머지는 `id@파일`(원래 id 는 `declared_id`)로 모두 남고, 사용처는 폴더가 가장 많이 겹치는 선언으로 잇는다(겹침이 같으면 전부에 `confidence: MEDIUM`).
+
 ---
 
 ## schema.json

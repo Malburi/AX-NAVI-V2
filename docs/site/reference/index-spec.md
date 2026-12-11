@@ -8,7 +8,7 @@
 |------|------|-----------|-----------|
 | `symbols.json` | 클래스·메서드·함수 심볼과 위치 | `symbols[]` — `id`·`type`·`file`·`line`·`package`·`extends`·`implements`·`annotations`·`methods[]` | 인덱서 |
 | `call_graph.json` | 호출 관계 그래프 | `nodes[]`(`id`·`type`·`file`·`line`·`signature`·선택 `note`), `edges[]`(`from`·`to`·`type`·`file`·`line`·선택 `note`) | 인덱서. 모호 관계·note는 analyzer 패치 |
-| `sql_usage.json` | 어떤 쿼리를 어디서 실행하는가 | `sqls[]`(`id`·`type`·`tables`·`columns_selected`·`columns_where`·`text_preview`), `usages[]`(`sql_id`·`method`·`file`·`line`) | 인덱서 |
+| `sql_usage.json` | 어떤 쿼리를 어디서 실행하는가. 매퍼·쿼리 컨테이너·쿼리 서비스 XML(`.qxml`)·코드 안 SQL 을 읽는다. 같은 id 의 다른 파일 선언은 `id@파일`로 남는다 | `sqls[]`(`id`·`type`·`tables`·`columns_selected`·`columns_where`·`text_preview`·`declared_id`), `usages[]`(`sql_id`·`method`·`file`·`line`) | 인덱서 |
 | `schema.json` | 테이블·컬럼·PK/FK·인덱스, 뷰·시퀀스·시노님, PL/SQL 프로시저·함수·트리거 | `_meta.source`(`ddl`·`live_db`·`derived-from-sql` 등), `tables[]`(`columns`·`primary_key`·`foreign_keys`·`indexes`), `views[]`·`sequences[]`·`synonyms[]`, `procedures[]`·`functions[]`·`triggers[]`(읽고 쓰는 테이블·호출 관계·외부 호출자) | 인덱서(DDL·PL/SQL 덤프 또는 SQL 유도). 라이브 DB는 analyzer |
 | `transactions.json` | 트랜잭션 경계 | `boundaries[]` — `entry_method`·`marker`·`propagation`·`methods_in_scope`·`external_io_calls` | 인덱서 |
 | `external_io.json` | 외부 통신 | `communications[]` — `type`(`http`·`kafka_*`·`file_io`·`redis` 등)·`target`·`in_transaction`·선택 `description` | 인덱서. description은 analyzer 패치 |
