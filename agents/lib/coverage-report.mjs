@@ -100,6 +100,8 @@ export function buildCoverageReport(rootArg, indexDirArg) {
     partial_targets: coverage.partial_targets || [],
     discovery_only: discoveryOnly,
     unindexed_code_candidates: missing,
+    /* 읽지 않는 확장자인데 표본에 SQL 모양이 많은 것 — 사내 쿼리 파일일 가능성이 높다(build-index 가 _meta 에 남긴다). */
+    unread_sql_candidates: meta.unread_sql_candidates || [],
     excluded_by_reason: meta.excluded_sources?.by_reason || {},
     encoding: meta.encoding?.by_encoding || {},
     encoding_guessed: meta.encoding?.guessed_count || 0,
@@ -155,6 +157,12 @@ function renderMarkdown(s) {
     ["호출 확정률", q.call_resolution === null ? "-" : percent(q.call_resolution, 1), "후보가 2개 이상이라 결정론으로 못 정한 호출은 harness-init의 AI 판정으로 넘어간다(대상 미발견은 분모에서 뺌)"],
     ["SQL 연결률", q.sql_linked === null ? "-" : percent(q.sql_linked, 1), "코드에서 실행 위치를 찾은 SQL 비율이다. 낮으면 동적 id·프레임워크 래퍼를 의심한다"],
   ]);
+
+  if (s.unread_sql_candidates.length) {
+    lines.push("## 읽지 않은 SQL 후보", "");
+    lines.push("인덱서가 열지 않는 확장자인데 표본에 SQL 문장이 많다. 사내 쿼리 파일이면 `_workspace/indexer-config.json` 의 `sql_container_extensions` 에 확장자를 넣고 \"인덱스만 갱신해줘\"를 실행한다.", "");
+    table(["확장자", "파일", "표본의 SQL 문장", "예"], s.unread_sql_candidates.map((item) => [item.extension, String(item.files), `${item.sql_like} (표본 ${item.sampled}개)`, item.sample]));
+  }
 
   if (s.discovery_only.length || s.unindexed_code_candidates.length) {
     lines.push("## 분석되지 않는 파일", "");

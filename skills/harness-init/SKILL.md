@@ -325,6 +325,7 @@ node "${CLAUDE_PLUGIN_ROOT}/agents/lib/ai-budget.mjs" estimate --root "[절대�
 ```
 
 반환값(`files`·`tier`·`decidable_unresolved`·`estimated_tokens`·`estimated_minutes`)을 그대로 사용자에게 보인다.
+`unread_sql`이 있으면 Tier 선택 전에 "[확장자] 를 SQL 파일로 읽을까요?"를 한 번 묻는다. 승인하면 `indexer-config.json`의 `sql_container_extensions`에 넣고(기존 키 보존) block: index 를 다시 돌려 새 견적을 보인다. 거절하면 그대로 진행하고 Phase 3 보고에 한 줄 남긴다.
 
 ```
 인덱싱 완료 — 소스 [files]개 파일, 심볼 [symbols]개. (여기까지 LLM 사용 없음)
@@ -333,6 +334,9 @@ DB 소스: 테이블 [N] · 뷰 [N] · 패키지 [N] · 프로시저/함수 [N] 
 정의가 없는 프로시저: [undefined_count]개 — 코드는 부르지만 이 저장소에 소스가 없음. 호출 많은 순: [상위 3개와 호출 수]
   → 이 프로시저들의 소스를 덤프로 넣으면 판정 로직까지 분석됩니다(아래 Phase 3 안내).
   → [AX Navi DB 도구(`db_export`)가 이 세션에 있으면] DB 에서 바로 받아 올 수 있습니다 — 아래 'DB 에서 받아 오기'.
+[unread_sql이 있으면 — block: index 반환의 `unread_sql`]
+읽지 않은 SQL 후보: [확장자] 파일 [N]개 (표본에서 SQL 문장 [N]개) — 인덱서가 이 확장자를 열지 않아 SQL 이 인덱스에 없습니다.
+  → 사내 쿼리 파일이면 `_workspace/indexer-config.json` 의 `sql_container_extensions` 에 넣으면 다시 인덱싱해 읽습니다.
 
 이제 LLM 분석 구간입니다. 예상 규모:
   Tier [tier] 기준 · 약 [estimated_minutes]분 · 약 [estimated_tokens] 토큰

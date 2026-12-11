@@ -22,7 +22,7 @@ python "[plugin_root]/agents/lib/stack_precheck.py" --root "[root]"
 
 - `selected-paths`면 선택한 상대경로들을 `include_paths`에 넣는다. 인덱서가 그 밖의 소스는 읽지 않는다.
 - 모노레포면 모듈마다 `workspaces[]` 항목을 하나씩 두고 `stack`은 `00_stack_precheck.json`의 값을 쓴다.
-- **기존 `indexer-config.json`이 있으면 사용자가 넣은 키는 지우지 않고 보존한다**: `db_dump_paths`·`vendor_exclude`·`test_exclude`·`dispatch_rules`·`screen_open_calls`. 위 항목(`init_layout`·`include_paths`·`workspaces`)만 `00_init_scope.md` 값으로 갱신하고 나머지는 그대로 병합한다. 통째로 덮어쓰면 재초기화 때 덤프 경로 설정이 말없이 사라진다.
+- **기존 `indexer-config.json`이 있으면 사용자가 넣은 키는 지우지 않고 보존한다**: `db_dump_paths`·`vendor_exclude`·`test_exclude`·`dispatch_rules`·`screen_open_calls`·`sql_container_extensions`. 위 항목(`init_layout`·`include_paths`·`workspaces`)만 `00_init_scope.md` 값으로 갱신하고 나머지는 그대로 병합한다. 통째로 덮어쓰면 재초기화 때 덤프 경로 설정이 말없이 사라진다.
 
 ## Step C — 인덱싱
 
@@ -42,6 +42,10 @@ node "[plugin_root]/agents/lib/build-index.mjs" --root "[root]" --mode [mode] --
 - 옮길 것: `source_files`, `tables`·`views`·`packages`·`procedures`·`functions`·`triggers`, `undefined_procedures.count`, 그리고 `undefined_procedures.items`의 **상위 10개**(`name`·`callers`·`first_call`).
 - 오라클 전용 확장자(`.pks`·`.pkb`·`.prc`·`.fnc`·`.trg`·`.pls`·`.ddl` 등)는 설정 없이 읽는다. 덤프 폴더가 따로 있으면 `indexer-config.json`의 `db_dump_paths`(상대경로)를 **지우지 말고 유지**한다 — Step B에서 설정을 다시 쓸 때 기존 값을 보존한다.
 - 인덱스가 이미 있는 재실행이면 `--mode incremental`로 돌려 AI 판정 패치(`_ai_patch.json`)를 보존한다.
+
+### Step C.6 — 읽지 않은 SQL 후보 읽기
+
+`_meta.json`에 `unread_sql_candidates`가 있으면 **그대로** 반환에 옮긴다. 인덱서가 열지 않는 확장자인데 표본에 SQL 문장이 많은 것이다(사내 쿼리 파일 추정). 없으면 반환에서 그 줄을 뺀다.
 
 ## Step D — 스택 보강 (해당 시)
 
@@ -107,6 +111,7 @@ detected_stack: [값] / extractors: [목록]
 index_files: [생성된 파일명 목록]
 call_graph: nodes=[N] edges=[M] / symbols=[N]
 db_source: files=[N] tables=[N] views=[N] packages=[N] procedures=[N] functions=[N] triggers=[N] / undefined_procedures=[N] (상위: [이름:호출수, ...최대 10]) — 없으면 이 줄 생략
+unread_sql: [확장자:파일수:표본SQL수, ...] — 없으면 이 줄 생략
 ai_budget: initialized | skipped(node 없음)
 WARN: [없으면 "없음", 있으면 한 줄씩]
 ```
