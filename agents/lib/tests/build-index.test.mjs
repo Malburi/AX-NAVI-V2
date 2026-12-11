@@ -3107,4 +3107,73 @@ public class A {
       rmSync(root, { recursive: true, force: true });
     }
   });
+  /*
+   * 현장 피드백(WinForms + WCF 쿼리 서비스, 2026-12): 서버 SQL 이 전부 `QXML/*.qxml` 의 `<query id="화면.쿼리">` 에 있는데
+   * 확장자·속성형 id·이름만 적은 프로시저·점이 든 쿼리 ID 를 모두 놓쳐 sql_usage 가 비었다. 함께 나온 오탐도 고정한다.
+   */
+  register("쿼리 서비스 qxml 의 SQL·프로시저를 읽고 화면 코드의 쿼리 ID 와 잇는다", () => {
+    const root = mkdtempSync(join(tmpdir(), "ax-indexer-qxml-"));
+    try {
+      write(root, "Service/PLM.E0.WS/QXML/E0_EA_010(입고계획).qxml", [
+        '<?xml version="1.0" encoding="utf-8"?>',
+        "<queryMap><statements>",
+        '  <query id="ORD_010.SELECT_LIST"><![CDATA[',
+        "    SELECT a.ORD_NO FROM ORD_MST a, ORD_ITEM b",
+        "    WHERE a.ORD_NO = b.ORD_NO AND a.ST IN (SELECT st FROM CODE_A x, CODE_B y WHERE x.k = y.k)",
+        '  ]]><parameter name="X" dbType="Varchar2"/></query>',
+        '  <query id="ORD_010.MERGE_ITEM"><![CDATA[ MERGE INTO ORD_ITEM t USING (SELECT :X AS ID FROM DUAL) s ON (t.ID = s.ID)',
+        "    WHEN MATCHED THEN UPDATE SET t.QTY = 1 ]]></query>",
+        '  <procedure id="ORD_010.SAVE"><![CDATA[PKG_ORDER.SAVE]]><parameter name="P" dbType="Varchar2"/></procedure>',
+        '  <query id="ORD_010_SELECT_ONE"><![CDATA[ SELECT * FROM PLM.ORD_MST WHERE ORD_NO = :NO ]]></query>',
+        "</statements></queryMap>",
+      ].join("\n"));
+      write(root, "Service/MOM.B0.WS/QXML/B0_COMMON.qxml", '<queryMap><query id="COMMON.SELECT_CODE"><![CDATA[ SELECT * FROM MOM.CODE_M ]]></query></queryMap>');
+      write(root, "Service/PLM.B0.WS/QXML/B0_COMMON.qxml", '<queryMap><query id="COMMON.SELECT_CODE"><![CDATA[ SELECT * FROM PLM.CODE_M ]]></query></queryMap>');
+      write(root, "Service/PLM.B0.WS/CodeService.cs", 'namespace svc { public class CodeService { public void Code() { Q.Run("COMMON.SELECT_CODE"); } } }');
+      write(root, "Client/lib/Vendor.Grid.xml", '<?xml version="1.0"?>\n<doc><assembly><name>Vendor.Grid</name></assembly><members><member name="M:Vendor.Grid.Load"><example>SELECT * FROM SAMPLE_TABLE</example></member></members></doc>');
+      write(root, "Client/UI/E0_EA_010.cs", [
+        "namespace PLM.E0.UI {",
+        "  public partial class E0_EA_010 : BaseForm {",
+        "    private void Search() {",
+        "      var requests = new List<string>();",
+        '      QueryService.Execute("ORD_010.SELECT_LIST", requests);',
+        '      QueryService.Execute("ORD_010.SAVE", requests);',
+        '      QueryService.Execute("ORD_010_SELECT_ONE", requests);',
+        "    }",
+        "  }",
+        "}",
+      ].join("\n"));
+      write(root, "Service/legacy/Old.qry", '<queryMap><query id="OLD.SELECT_A"><![CDATA[ SELECT * FROM OLD_A ]]></query></queryMap>');
+      write(root, "Service/legacy/Batch.foo", "SELECT a FROM T1; SELECT b FROM T2; INSERT INTO T3 VALUES (1);");
+      write(root, "_workspace/indexer-config.json", JSON.stringify({ sql_container_extensions: ["qry"] }));
+      buildIndex({ root, mode: "init", tier: "Standard", config: null });
+      const usage = json(root, "sql_usage.json");
+      const sql = (id) => usage.sqls.find((item) => item.id === id);
+      assert.equal(sql("ORD_010.SELECT_LIST")?.tables.slice().sort().join(","), "CODE_A,CODE_B,ORD_ITEM,ORD_MST", "쉼표 조인 뒤쪽 테이블과 서브쿼리 안 쉼표 조인까지");
+      assert.equal(sql("ORD_010.MERGE_ITEM")?.tables.join(","), "ORD_ITEM", "MERGE … UPDATE SET 의 SET 은 테이블이 아니다");
+      assert.ok(sql("OLD.SELECT_A"), "sql_container_extensions 로 연 확장자도 읽는다");
+      assert.ok(!usage.sqls.some((item) => item.tables.includes("SAMPLE_TABLE")), ".NET API 문서 XML 은 읽지 않는다");
+      const searchUses = usage.usages.filter((item) => item.method === "PLM.E0.UI.E0_EA_010.Search").map((item) => item.sql_id).sort();
+      assert.equal(searchUses.join(","), "ORD_010.SELECT_LIST,ORD_010_SELECT_ONE", "점이 든 쿼리 ID 도 화면 메서드와 잇는다");
+      assert.ok(!usage.usages.some((item) => /\.qxml$/.test(item.file)), "qxml 의 id 선언은 사용처가 아니다");
+      const graph = json(root, "call_graph.json");
+      assert.ok(graph.edges.some((edge) => edge.from === "PLM.E0.UI.E0_EA_010.Search" && edge.to === "db:PKG_ORDER.SAVE"), "이름만 적은 <procedure> 를 부르는 화면 → 프로시저");
+      const code = usage.sqls.filter((item) => item.declared_id === "COMMON.SELECT_CODE" || item.id === "COMMON.SELECT_CODE");
+      assert.equal(code.length, 2, "같은 쿼리 ID 의 두 선언이 모두 남는다");
+      const codeUse = usage.usages.filter((item) => item.method === "svc.CodeService.Code");
+      assert.equal(codeUse.length, 1);
+      assert.equal(usage.sqls.find((item) => item.id === codeUse[0].sql_id)?.tables.join(","), "PLM.CODE_M", "사용처는 폴더가 겹치는 선언으로 잇는다");
+      const io = existsSync(join(root, "_workspace", "index", "external_io.json")) ? json(root, "external_io.json").communications : [];
+      assert.equal(io.filter((item) => item.type === "http").length, 0, "C# 변수 requests 는 http 통신이 아니다");
+      const unread = json(root, "_meta.json").unread_sql_candidates || [];
+      assert.ok(unread.some((item) => item.extension === ".foo" && item.sql_like >= 3), JSON.stringify(unread));
+      assert.ok(!unread.some((item) => item.extension === ".qry"), "설정으로 연 확장자는 후보에서 빠진다");
+      const table = COMMANDS.table({ root, table: "CODE_M" });
+      assert.equal(table.statement_count_by_type.select, 2, "스키마 없이 물으면 MOM.CODE_M · PLM.CODE_M 둘 다");
+      assert.equal(COMMANDS.table({ root, table: "PLM.CODE_M" }).statement_count_by_type.select, 1, "스키마를 붙이면 그 표기만");
+      assert.equal(validateHarness({ root, pluginRoot: PLUGIN_ROOT }).status, "PASS");
+    } finally {
+      rmSync(root, { recursive: true, force: true });
+    }
+  });
 }

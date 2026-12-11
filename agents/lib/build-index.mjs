@@ -39,7 +39,7 @@ import { extractNexacro } from "./adapters/nexacro.mjs";
 import { extractDispatchCalls, extractResultKeys, inferDispatchRules, resolveCall, selectColumns } from "./index/dispatch.mjs";
 import { detectSqlDialect, unwrapMysqlConditionalComments } from "./index/sql_dialect.mjs";
 
-export const INDEXER_VERSION = "2.2.0"; // 2.0.0: 문자열 디스패치(worker·action → 빈 메서드)와 결과를 위치로 읽는 화면을 잇고, SELECT 컬럼 순서를 남긴다. 2.1.0: DB 덤프(DDL·프로시저·트리거)를 schema.json 에 담고 Oracle·MSSQL·MySQL·PostgreSQL 방언을 구분한다. 2.2.0: 화면 ID 문자열로 여는 호출(screen_open)과 `new X().m()` 을 잇는다 — 기존 인덱스는 stale 로 판정되어 재생성된다.
+export const INDEXER_VERSION = "2.3.0"; // 2.0.0: 문자열 디스패치(worker·action → 빈 메서드)와 결과를 위치로 읽는 화면을 잇고, SELECT 컬럼 순서를 남긴다. 2.1.0: DB 덤프(DDL·프로시저·트리거)를 schema.json 에 담고 Oracle·MSSQL·MySQL·PostgreSQL 방언을 구분한다. 2.2.0: 화면 ID 문자열로 여는 호출(screen_open)과 `new X().m()` 을 잇는다. 2.3.0: 쿼리 서비스 XML(.qxml, `<query id="…">`, 이름만 적은 `<procedure>`)과 점이 든 쿼리 ID 상수를 잇고, 같은 쿼리 ID 의 여러 선언을 모두 남긴다 — 기존 인덱스는 stale 로 판정되어 재생성된다.
 
 /* AI edge patch에서 허용하는 관계 종류. analyzer는 노드를 새로 만들 수 없고 기존 노드 사이의 관계만 보강한다. */
 const AI_PATCH_EDGE_TYPES = new Set(["call", "inject", "inherit", "reflect", "dispatch"]);
@@ -89,7 +89,8 @@ const STRUCTURED_SOURCE_EXTENSIONS = [".java", ".kt", ".kts", ...JS_FAMILY_EXTEN
 const SOURCE_EXTENSIONS = new Set([
   ...ADAPTER_SOURCE_EXTENSIONS,
   ...STRUCTURED_SOURCE_EXTENSIONS,
-  ".xml", ".sql", ".jsp", ".jspx", ".jspf", ".tag", ".asp", ".aspx", ".ascx", ".ashx", ".asmx",
+  /* .qxml: WCF·.NET 쿼리 서비스가 SQL·프로시저를 `<queryMap><query id="…">` 로 모아 두는 파일. */
+  ".xml", ".qxml", ".sql", ".jsp", ".jspx", ".jspf", ".tag", ".asp", ".aspx", ".ascx", ".ashx", ".asmx",
   ".vb", ".vbs", ".xaml", ".cshtml", ".vbhtml", ".razor", ".php", ".rb",
   ".cbl", ".cob", ".cpy", ".abap", ".html", ".htm",
   ".properties", ".yml", ".yaml", ".json",
@@ -349,6 +350,7 @@ function listFiles(root, includePaths = [""], config = null) {
   const dumpPaths = config?.db_dump_paths || [];
   /* 덤프 폴더 안(또는 그 폴더 자체)인지. build·dist·test 같은 이름의 폴더에 덤프를 둬도 건너뛰지 않게 한다. */
   const inDump = (rel) => dumpPaths.some((scope) => rel === scope || rel.startsWith(`${scope}/`));
+  const containerExtensions = new Set(config?.sql_container_extensions || []);
   function walk(dir, relDir = "") {
     for (const entry of readdirSync(dir, { withFileTypes: true })) {
       if (entry.isDirectory()) {
@@ -359,7 +361,7 @@ function listFiles(root, includePaths = [""], config = null) {
       }
       const full = join(dir, entry.name);
       const ext = extname(entry.name).toLowerCase();
-      if (!SOURCE_EXTENSIONS.has(ext) && !MANIFEST_FILES.has(entry.name)) continue;
+      if (!SOURCE_EXTENSIONS.has(ext) && !MANIFEST_FILES.has(entry.name) && !containerExtensions.has(ext)) continue;
       const rel = slash(relative(root, full));
       const dump = inDump(rel) || DB_SOURCE_EXTENSIONS.has(ext);
       if (!dump && !isIncluded(rel, includePaths)) continue;
@@ -418,9 +420,10 @@ function discoverUnsupportedFiles(root, includePaths = [""]) {
  * 인덱스에는 이런 파일이 흔적도 남지 않아 "이 도구가 못 보는 코드가 얼마나 되나"를 알 수 없었다.
  * 커버리지 진단(coverage-report.mjs)에서만 부른다 — stat 없이 readdir만 하므로 가볍다.
  */
-export function scanUnindexedExtensions(rootArg) {
+export function scanUnindexedExtensions(rootArg, configArg = null) {
   const root = resolve(rootArg);
-  const config = loadConfig(root, null);
+  const config = configArg || loadConfig(root, null);
+  const containerExtensions = new Set(config.sql_container_extensions || []);
   const counts = new Map();
   function walk(dir, relDir = "") {
     let entries;
@@ -434,7 +437,7 @@ export function scanUnindexedExtensions(rootArg) {
         continue;
       }
       const ext = extname(entry.name).toLowerCase();
-      if (SOURCE_EXTENSIONS.has(ext) || MANIFEST_FILES.has(entry.name) || DISCOVERY_ONLY_EXTENSIONS.has(ext)) continue;
+      if (SOURCE_EXTENSIONS.has(ext) || MANIFEST_FILES.has(entry.name) || DISCOVERY_ONLY_EXTENSIONS.has(ext) || containerExtensions.has(ext)) continue;
       /* `.classpath`·`.gitignore` 같은 점 파일, `x.mrd.bak100506`·`x.mrd_100702` 같은 백업은 코드가 아니다. */
       if (entry.name.startsWith(".") || /\.(?:bak\w*|old|orig|tmp)$|~$|\.\w+_\d{6,8}$/i.test(entry.name)) continue;
       const rel = slash(relative(root, join(dir, entry.name)));
@@ -442,13 +445,41 @@ export function scanUnindexedExtensions(rootArg) {
       /* 인덱서가 벤더로 빼는 폴더(fck_editor·jquery-*)의 .cfm·.pl·.as는 우리 코드 누락이 아니다. */
       if (VENDOR_DIR.test(rel)) continue;
       const key = ext || "(확장자 없음)";
-      const current = counts.get(key) || { extension: key, files: 0, sample: rel };
+      const current = counts.get(key) || { extension: key, files: 0, sample: rel, samples: [] };
       current.files += 1;
+      if (current.samples.length < UNREAD_SQL_SAMPLES) current.samples.push(rel);
       counts.set(key, current);
     }
   }
   walk(root);
   return [...counts.values()].sort((left, right) => right.files - left.files || byCodeUnit(left.extension, right.extension));
+}
+
+/*
+ * 읽지 않는 확장자 안의 SQL. 쿼리 서비스가 SQL 을 사내 확장자(.qxml 등)에 모아 두면 인덱서는 그 파일을 열지 않아
+ * sql_usage 가 텅 비는데, 오류도 경고도 없어 "사용처 없음" 으로만 보였다(2026-12 현장 피드백, SQL 2,700여 건 누락).
+ * 확장자마다 표본 몇 개만 읽어 SQL 모양을 세고, 많으면 _meta 에 남겨 초기화 화면과 커버리지 진단이 알린다.
+ */
+const UNREAD_SQL_SAMPLES = 5;
+const UNREAD_SQL_MIN_MATCHES = 3;
+const BINARY_EXTENSIONS = /^\.(?:dll|exe|pdb|lib|obj|so|dylib|o|a|class|jar|war|ear|zip|7z|rar|gz|tgz|tar|png|jpe?g|gif|bmp|ico|svg|webp|tiff?|psd|pdf|docx?|xlsx?|pptx?|hwpx?|mp[34]|avi|mov|wav|ttf|otf|woff2?|eot|bin|dat|db|mdb|accdb|sqlite|cache|resources|resx|snk|pfx|cer|p12|suo|user|nupkg|msi|cab|map)$/i;
+const SQL_LIKE = /\bselect\b[^;<>]{1,400}?\bfrom\s+[\w$."]+|\binsert\s+into\s+[\w$."]+|\bupdate\s+[\w$."]+\s+set\b|\bdelete\s+from\s+[\w$."]+/gi;
+
+export function findUnreadSqlCandidates(root, config) {
+  const output = [];
+  for (const item of scanUnindexedExtensions(root, config)) {
+    if (BINARY_EXTENSIONS.test(item.extension)) continue;
+    let matches = 0;
+    for (const rel of item.samples) {
+      try {
+        const full = join(root, rel);
+        if (statSync(full).size > MAX_FILE_BYTES) continue;
+        matches += (decodeSource(readFileSync(full)).text.match(SQL_LIKE) || []).length;
+      } catch { /* 못 읽는 표본은 건너뛴다 */ }
+    }
+    if (matches >= UNREAD_SQL_MIN_MATCHES) output.push({ extension: item.extension, files: item.files, sql_like: matches, sampled: item.samples.length, sample: item.sample });
+  }
+  return output;
 }
 
 function loadConfig(root, configArg) {
@@ -501,6 +532,13 @@ function loadConfig(root, configArg) {
      * 화면 ID 문자열로 화면을 여는 사내 공통 함수 이름(기본 목록에 더한다). 예: ["fnOpenScreen", "CommonUtil.OpenMenuForm"]
      * 문자열 인자가 실제 클래스·파일 이름과 맞을 때만 `screen_open` 엣지가 된다.
      */
+    /*
+     * SQL 을 XML 쿼리 컨테이너(`<query id="X"><![CDATA[ SQL ]]></query>`)로 담는 사내 확장자. 예: [".qry", ".sqlx"]
+     * .xml·.qxml 은 설정 없이 읽는다. 초기화가 "읽지 않은 SQL 후보" 로 알린 확장자를 여기 넣는다.
+     */
+    sql_container_extensions: Array.isArray(config.sql_container_extensions)
+      ? config.sql_container_extensions.map((item) => String(item).trim().toLowerCase()).map((item) => (item.startsWith(".") ? item : `.${item}`)).filter((item) => /^\.[a-z0-9]+$/.test(item))
+      : [],
     screen_open_calls: Array.isArray(config.screen_open_calls)
       ? config.screen_open_calls.map((item) => String(item).trim().split(".").at(-1)).filter((item) => /^[A-Za-z_$][\w$]*$/.test(item))
       : [],
@@ -2072,6 +2110,8 @@ function extractApi(text, clean, rel, workspace, methods, classes = []) {
 const SQL_PSEUDO_TABLES = new Set([
   "dual", "rownum", "rowid", "sysdate", "systimestamp", "level", "nextval", "currval",
   "user", "sysdba", "values", "lateral", "unnest", "table", "select",
+  /* `MERGE … WHEN MATCHED THEN UPDATE SET` 의 UPDATE 뒤 SET */
+  "set",
   /* T-SQL 트리거 안에서만 존재하는 가상 테이블 */
   "inserted", "deleted",
 ]);
@@ -2100,10 +2140,31 @@ function splitTopLevelCommas(text) {
   return parts;
 }
 
+/*
+ * FROM 하나의 절 범위. 괄호 깊이 0에서 WHERE·GROUP BY 등 절 키워드나 닫는 괄호를 만나면 끝이다.
+ * 예전엔 `from … (?=where)` 정규식 매치가 겹치지 않아, 바깥 FROM 이 안쪽 서브쿼리의 FROM 까지 삼키면
+ * 그 서브쿼리의 쉼표 조인 테이블이 누락됐다(2026-12 현장 피드백). 이제 FROM 마다 따로 읽는다.
+ */
+const FROM_CLAUSE_END = /^(?:where|group\s+by|order\s+by|having|union|minus|intersect|except|connect\s+by|start\s+with|for\s+update|fetch|limit|offset|on|set|values|returning|into)\b/i;
+function fromClause(sql, start) {
+  let depth = 0;
+  for (let i = start; i < sql.length; i += 1) {
+    const char = sql[i];
+    if (char === "(") depth += 1;
+    else if (char === ")") {
+      if (depth === 0) return sql.slice(start, i);
+      depth -= 1;
+    } else if (depth === 0 && /\s/.test(sql[i - 1] || " ") && /[a-z]/i.test(char) && FROM_CLAUSE_END.test(sql.slice(i, i + 20))) {
+      return sql.slice(start, i);
+    }
+  }
+  return sql.slice(start);
+}
+
 function sqlTables(sql) {
   const tables = [...sql.matchAll(/\b(?:from|join|update|into|table)\s+([\w.$"`\[\]]+)/gi)].map((match) => match[1].replace(/["`\[\]]/g, ""));
-  for (const from of sql.matchAll(/\bfrom\s+([\s\S]*?)(?=\bwhere\b|\bgroup\s+by\b|\border\s+by\b|\bhaving\b|\bunion\b|$)/gi)) {
-    for (const part of splitTopLevelCommas(from[1]).slice(1)) {
+  for (const from of sql.matchAll(/\bfrom\s+/gi)) {
+    for (const part of splitTopLevelCommas(fromClause(sql, from.index + from[0].length)).slice(1)) {
       const table = part.trim().match(/^([\w.$"`\[\]]+)(?:\s+(?:as\s+)?[\w$]+)?/i)?.[1];
       if (table && !/^(?:select|join|left|right|inner|outer|full|cross)$/i.test(table)) tables.push(table.replace(/["`\[\]]/g, ""));
     }
@@ -2175,7 +2236,25 @@ function sqlStatementType(statement) {
  * 레거시는 `String queryId = "DEMAND_..._S00";`처럼 변수에 담아 쓰는 경우가 더 많다.
  * 여기서는 모양이 맞는 리터럴을 후보로만 모으고, 실제 SQL id와 일치하는 것만 aggregate에서 남긴다.
  */
-const SQL_ID_LITERAL_RE = /["']([A-Z][A-Z0-9]*(?:_[A-Z0-9]+){2,})["']/g;
+/*
+ * 점으로 이은 id(`"ORD_010.SELECT_LIST"` — 쿼리 서비스의 `화면.쿼리`, MyBatis `namespace.id` 상수)도 후보로 모은다.
+ * 후보는 aggregate 가 실제 SQL id 와 일치할 때만 남기므로 넓게 잡아도 오탐이 늘지 않는다.
+ */
+const SQL_ID_LITERAL_RE = /["']([A-Z][A-Z0-9]*(?:_[A-Z0-9]+){2,}|[A-Za-z_]\w{0,39}(?:\.[A-Za-z_]\w{0,39}){1,2})["']/g;
+
+/*
+ * 쿼리 서비스 XML 의 본문. `<query id="X"><![CDATA[ SQL ]]><parameter …/></query>` 처럼 SQL 옆에 매개변수 태그가 붙는다.
+ * CDATA 가 있으면 그 안만, 없으면 자식 태그를 지우고 XML 엔티티를 푼다(`a &lt; b`).
+ */
+function xmlSqlBody(inner) {
+  const cdata = [...inner.matchAll(/<!\[CDATA\[([\s\S]*?)\]\]>/g)].map((match) => match[1]);
+  if (cdata.length) return cdata.join("\n");
+  return inner.replace(/<(\w+)\b[^>]*\/>|<(\w+)\b[^>]*>[\s\S]*?<\/\2>/g, " ")
+    .replace(/&lt;/g, "<").replace(/&gt;/g, ">").replace(/&quot;/g, "\"").replace(/&apos;/g, "'").replace(/&amp;/g, "&");
+}
+
+/* `<procedure id="X">PKG_ORDER.SAVE</procedure>` — 태그가 이미 프로시저라 `{call …}` 없이 이름만 적는다. */
+const BARE_PROCEDURE_NAME = /^((?:[A-Za-z_][\w$#]*\.){0,2}[A-Za-z_][\w$#]*)$/;
 
 function extractSql(text, clean, rel, methods) {
   const atLine = lineIndex(text);
@@ -2195,8 +2274,9 @@ function extractSql(text, clean, rel, methods) {
   const callableTarget = (body) => body.replace(/<!\[CDATA\[/g, "").match(PROCEDURE_CALL_TEXT)?.[1]?.replace(/["`\[\]]/g, "").replace(/\s+/g, "").toUpperCase();
   /* 프로시저 호출 문장은 SQL이 아니라 호출 관계다 — sql_usage가 아니라 call_graph 엣지가 된다(aggregate). */
   const callables = [];
+  const bareProcedure = (body) => xmlSqlBody(body).replace(/\s+/g, "").replace(/;$/, "").match(BARE_PROCEDURE_NAME)?.[1]?.toUpperCase();
   for (const match of text.matchAll(/<procedure\b[^>]*\bid\s*=\s*["']([^"']+)["'][^>]*>([\s\S]*?)<\/procedure>/gi)) {
-    const procedure = callableTarget(match[2]);
+    const procedure = callableTarget(match[2]) || bareProcedure(match[2]);
     if (procedure) callables.push({ id: statementId(match[1]), ...shortId(match[1]), procedure, file: rel, line: atLine(match.index) });
   }
   for (const match of text.matchAll(mapper)) {
@@ -2224,10 +2304,17 @@ function extractSql(text, clean, rel, methods) {
    * 전체 SQL의 90%였는데 519건만 잡히고 있었다. 태그명은 프레임워크마다 달라 알려진 이름만 받고,
    * 본문이 실제 SQL 모양일 때만 인정한다.
    */
-  const container = /<(query|statement|sql|sqlQuery|queryString)\b[^>]*>([\s\S]*?)<\/\1>/gi;
+  /*
+   * 쿼리 서비스(.qxml)는 id 를 속성으로 둔다: `<query id="ORD_010.SELECT_LIST"><![CDATA[ SELECT … ]]><parameter …/></query>`.
+   * MyBatis·iBatis 매퍼의 `<sql id>` 는 조각(fragment)이라 속성형으로 받지 않는다.
+   */
+  const container = /<(query|statement|sql|sqlQuery|queryString)\b([^>]*)>([\s\S]*?)<\/\1>/gi;
+  let declaresContainer = false;
   for (const block of text.matchAll(container)) {
-    const id = block[2].match(/<id>\s*([^<]+?)\s*<\/id>/i)?.[1];
-    const rawValue = block[2].match(/<value>([\s\S]*?)<\/value>/i)?.[1];
+    const childId = block[3].match(/<id>\s*([^<]+?)\s*<\/id>/i)?.[1];
+    const attrId = namespace || sqlMapNamespace ? null : block[2].match(/\bid\s*=\s*["']([^"']+)["']/i)?.[1];
+    const id = childId || attrId;
+    const rawValue = childId ? block[3].match(/<value>([\s\S]*?)<\/value>/i)?.[1] : attrId ? xmlSqlBody(block[3]) : null;
     if (!id || !rawValue) continue;
     const statement = rawValue.replace(/<!\[CDATA\[/g, "").replace(/\]\]>/g, "").trim();
     /*
@@ -2239,6 +2326,7 @@ function extractSql(text, clean, rel, methods) {
     const procedure = callableTarget(statement);
     const type = sqlStatementType(statement) || (procedure ? "call" : null);
     if (!type) continue;
+    declaresContainer = true;
     const line = atLine(block.index);
     /* 결과를 위치로 읽는 화면(rtInfo[1][2])이 몇 번째 컬럼을 읽는지 풀려면 SELECT 순서가 있어야 한다. */
     const containerColumns = type === "select" ? selectColumns(statement) : [];
@@ -2286,7 +2374,9 @@ function extractSql(text, clean, rel, methods) {
    */
   const executingMethod = (offset) => enclosingMethod(methods, offset) || nextMethod(methods, atLine(offset));
   for (const match of text.matchAll(usage)) usages.push({ sql_id: match[1], file: rel, line: atLine(match.index), method: executingMethod(match.index)?.id || "unknown", origin: "deterministic-indexer", confidence: "HIGH" });
-  for (const match of text.matchAll(SQL_ID_LITERAL_RE)) {
+  /* SQL 을 선언하는 파일(매퍼·sqlMap·쿼리 컨테이너)의 `id="A_B_C"` 는 선언이다 — 사용처로 세면 자기 자신을 쓰는 것처럼 보인다. */
+  const declaresSql = Boolean(namespace || sqlMapNamespace || declaresContainer || callables.length);
+  if (!declaresSql) for (const match of text.matchAll(SQL_ID_LITERAL_RE)) {
     const line = atLine(match.index);
     usages.push({ sql_id: match[1], file: rel, line, method: executingMethod(match.index)?.id || "unknown", evidence: "쿼리 ID 상수 참조", candidate: true, origin: "deterministic-indexer", confidence: "HIGH" });
   }
@@ -2453,11 +2543,20 @@ const IO_CLIENT_TYPES = new Map([
 /* `RestTemplate rest;`·`KafkaTemplate<String, Map<String, Object>> kafka =`·생성자 파라미터 `(HttpClient http,` */
 const IO_CLIENT_DECLARATION = new RegExp(String.raw`\b(${[...IO_CLIENT_TYPES.keys()].join("|")})(?:<[^;=(){}]*>)?\s+([A-Za-z_$][\w$]*)\s*[;=),]`, "g");
 
+/*
+ * `requests`(Python 라이브러리)·`fetch`(브라우저 API)는 다른 언어에서 흔한 변수·메서드 이름이다.
+ * C# 프로젝트에서 `requests` 변수가 http 통신 1,281건으로 잡혔다(2026-12 현장 피드백) — 그 언어에서만 인정한다.
+ */
+const FETCH_EXCLUDED_EXTENSIONS = new Set([".cs", ".vb", ".java", ".kt", ".kts", ".go", ".py", ".sql", ".xml", ".qxml"]);
+
 function extractExternalIo(text, clean, rel, workspace, methods) {
   const atLine = lineIndex(text);
   const communications = [];
+  const ext = extname(rel).toLowerCase();
+  const httpNames = ["RestTemplate", "WebClient", "HttpClient", "RestSharp", "axios", "httpx",
+    ...(FETCH_EXCLUDED_EXTENSIONS.has(ext) ? [] : ["fetch"]), ...(ext === ".py" ? ["requests"] : [])];
   const patterns = [
-    ["http", /\b(RestTemplate|WebClient|HttpClient|RestSharp|axios|fetch|httpx|requests)\b/g],
+    ["http", new RegExp(String.raw`\b(${httpNames.join("|")})\b`, "g")],
     ["kafka_producer", /\b(KafkaTemplate|KafkaProducer)\b/g],
     ["kafka_consumer", /@KafkaListener\s*\(([^)]*)\)/g],
     ["rabbit_consumer", /@RabbitListener\s*\(([^)]*)\)/g],
@@ -3379,6 +3478,11 @@ function analyzeFile(file, root, config) {
   const buffer = readFileSync(file.full);
   const decoded = decodeSource(buffer);
   const ext = extname(file.rel).toLowerCase();
+  /*
+   * DLL 옆의 .NET API 문서 XML(`<doc><assembly>`, IntelliSense 용)은 우리 코드가 아니다. 예제 SQL·URL 이 들어 있어
+   * 테이블·통신으로 섞였다(2026-12 현장 피드백). 파일은 세되 내용은 읽지 않는다.
+   */
+  if (ext === ".xml" && /^\uFEFF?\s*(?:<\?xml[^>]*\?>\s*)?<doc>\s*<assembly>/i.test(decoded.text)) decoded.text = "";
   /* mysqldump 는 뷰·루틴·트리거를 `/*!50001 ... *\/` 조건부 주석으로 감싼다. 주석으로 지우면 통째로 사라지니 먼저 풀어 준다(길이 유지). */
   const text = DDL_EXTENSIONS.has(ext) && /\/\*!\d{5}/.test(decoded.text) ? unwrapMysqlConditionalComments(decoded.text) : decoded.text;
   const clean = stripComments(text, ext);
@@ -4345,7 +4449,34 @@ function aggregate(facts, options, config, generatedAt, sourceFileCount, latestM
       matchedEndpoints.add(endpoint.id); matchedConsumers.add(consumer.id);
     }
   }
-  const sqls = unique(allSqls, (item) => item.id);
+  /*
+   * 같은 쿼리 id 를 여러 파일이 선언한다(서비스마다 같은 이름의 qxml). 예전엔 첫 선언만 남아 나머지 SQL 이 사라졌다.
+   * 첫 선언은 id 그대로, 다른 파일의 선언은 `id@파일` 로 남기고, 사용처는 폴더가 가장 많이 겹치는 선언으로 잇는다.
+   * 겹침이 같으면 어느 쪽인지 모르므로 전부에 MEDIUM 으로 잇는다.
+   */
+  const declarations = new Map();
+  for (const item of allSqls) {
+    const list = declarations.get(item.id) || [];
+    if (!list.some((other) => other.file === item.file)) list.push(item);
+    declarations.set(item.id, list);
+  }
+  const sqls = [];
+  const duplicateIds = new Map();
+  for (const [id, list] of declarations) {
+    const ids = list.map((item, order) => (order === 0 ? id : `${id}@${item.file}`));
+    list.forEach((item, order) => sqls.push(order === 0 ? item : { ...item, id: ids[order], declared_id: id }));
+    if (list.length > 1) duplicateIds.set(id, list.map((item, order) => ({ id: ids[order], dirs: item.file.split("/").slice(0, -1) })));
+  }
+  const sharedDepth = (left, right) => { let depth = 0; while (depth < left.length && depth < right.length && left[depth] === right[depth]) depth += 1; return depth; };
+  const nearestDeclarations = (usage) => {
+    const declared = duplicateIds.get(usage.sql_id);
+    if (!declared) return [usage];
+    const dirs = usage.file.split("/").slice(0, -1);
+    const scored = declared.map((item) => ({ ...item, depth: sharedDepth(dirs, item.dirs) }));
+    const best = Math.max(...scored.map((item) => item.depth));
+    const picked = scored.filter((item) => item.depth === best);
+    return picked.map((item) => ({ ...usage, sql_id: item.id, ...(picked.length > 1 ? { confidence: "MEDIUM", evidence: `${usage.evidence || "쿼리 ID"} — 같은 id 선언 ${declared.length}곳 중 어느 것인지 경로로 못 가림` } : {}) }));
+  };
   /* 후보(쿼리 ID 상수 참조)는 실제로 존재하는 SQL id일 때만 사용처로 인정한다 — 그냥 대문자 상수와 구분. */
   const sqlIds = new Set(sqls.map((item) => item.id));
   /* 프로시저 호출 문장을 쓰는 곳은 위에서 call_graph 엣지가 됐다 — SQL 사용처로 두 번 세지 않는다. */
@@ -4353,6 +4484,7 @@ function aggregate(facts, options, config, generatedAt, sourceFileCount, latestM
   const usages = unique(
     facts.flatMap((item) => item.usages)
       .map((item) => ({ ...item, sql_id: resolveStatementId(item.sql_id) }))
+      .flatMap(nearestDeclarations)
       .filter((item) => !callableIds.has(item.sql_id) && (!item.candidate || sqlIds.has(item.sql_id))),
     (item) => `${item.sql_id}:${item.file}:${item.line}`,
   ).map(({ candidate, ...rest }) => rest);
@@ -5416,6 +5548,8 @@ export function buildIndex(options) {
   const coverage = buildAdapterCoverage(facts, unsupportedFiles);
   normalized.tier = normalized.requestedTier === "Auto" ? complexity.recommended_tier : normalized.requestedTier;
   const { output, globalMeta, unresolved } = aggregate(facts, normalized, config, generatedAt, files.length, latestMtime, complexity, coverage, excludedSources, files);
+  const unreadSql = findUnreadSqlCandidates(root, config);
+  if (unreadSql.length) globalMeta.unread_sql_candidates = unreadSql;
   const indexDir = resolveIndexDir(root, options.indexDir);
   mkdirSync(indexDir, { recursive: true });
   const stalePatch = join(indexDir, "_ai_patch.json");
